@@ -1,0 +1,29 @@
+{
+  "name": "@openclaw/wecom",
+  "version": "0.1.0",
+  "description": "OpenClaw WeCom (企业微信) AI Bot channel plugin — WebSocket long connection",
+  "type": "module",
+  "dependencies": {
+    "@wecom/aibot-node-sdk": "^1.0.2",
+    "@sinclair/typebox": "0.34.48"
+  },
+  "peerDependencies": {
+    "openclaw": "*"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "channel": {
+      "id": "wecom",
+      "label": "WeCom",
+      "selectionLabel": "WeCom (企业微信)",
+      "blurb": "企业微信智能机器人，WebSocket 长连接模式。",
+      "aliases": [
+        "wework",
+        "企业微信"
+      ],
+      "order": 40
+    }
+  }
+}
