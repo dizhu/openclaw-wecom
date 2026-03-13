@@ -10,7 +10,7 @@ import {
 import type { WecomAccount } from "./types.js";
 import { resolveWecomAccount } from "./accounts.js";
 import { startWecomMonitor } from "./monitor.js";
-import { sendWecomText } from "./send.js";
+import { sendWecomText, sendWecomMedia } from "./send.js";
 
 export const wecomChannelPlugin: ChannelPlugin<WecomAccount> = {
   id: "wecom",
@@ -24,7 +24,7 @@ export const wecomChannelPlugin: ChannelPlugin<WecomAccount> = {
   },
   capabilities: {
     chatTypes: ["direct", "group"],
-    media: false,
+    media: true,
     blockStreaming: true,
   },
   reload: { configPrefixes: ["channels.wecom"] },
@@ -63,8 +63,11 @@ export const wecomChannelPlugin: ChannelPlugin<WecomAccount> = {
       return { channel: "wecom" };
     },
     sendMedia: async ({ to, text, mediaUrl }) => {
-      const combined = mediaUrl ? `${text}\n${mediaUrl}` : text;
-      await sendWecomText(to, combined);
+      if (mediaUrl) {
+        await sendWecomMedia(to, mediaUrl, text);
+      } else {
+        await sendWecomText(to, text);
+      }
       return { channel: "wecom" };
     },
   },

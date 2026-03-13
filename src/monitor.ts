@@ -10,9 +10,11 @@ import {
   DEFAULT_ACCOUNT_ID,
   resolveInboundSessionEnvelopeContext,
   dispatchInboundReplyWithBase,
+  buildMediaPayload,
 } from "openclaw/plugin-sdk";
 import type { WecomAccount } from "./types.js";
 import { setWsClient, getWecomRuntime } from "./state.js";
+import { downloadWecomMedia, type DownloadedMedia } from "./media.js";
 
 interface MonitorParams {
   account: WecomAccount;
@@ -99,6 +101,107 @@ export async function startWecomMonitor(params: MonitorParams): Promise<MonitorH
   };
 }
 
+// ---------------------------------------------------------------------------
+// Inbound message extraction
+// ---------------------------------------------------------------------------
+
+interface ExtractedMessage {
+  rawText: string;
+  mediaList: DownloadedMedia[];
+  placeholder: string; // text with media placeholders for Body
+}
+
+async function extractMessageContent(
+  body: any,
+  wsClient: InstanceType<typeof AiBot.WSClient>,
+  log?: MonitorParams["log"],
+): Promise<ExtractedMessage> {
+  let rawText = "";
+  const mediaList: DownloadedMedia[] = [];
+  const parts: string[] = [];
+
+  const msgtype = body.msgtype as string | undefined;
+
+  if (msgtype === "text" || (!msgtype && body.text?.content)) {
+    rawText = body.text?.content ?? "";
+    parts.push(rawText);
+  } else if (msgtype === "image") {
+    // Image message
+    const img = body.image;
+    if (img?.url) {
+      try {
+        const media = await downloadWecomMedia(wsClient, img.url, img.aeskey, { type: "image" });
+        mediaList.push(media);
+        parts.push("<media:image>");
+      } catch (err) {
+        log?.error?.(`[wecom] image download failed: ${String(err)}`);
+        parts.push("[图片下载失败]");
+      }
+    }
+  } else if (msgtype === "voice") {
+    // Voice message — transcription in content
+    const voiceText = body.voice?.content ?? "";
+    if (voiceText) {
+      rawText = voiceText;
+      parts.push(`[语音转文字] ${voiceText}`);
+    } else {
+      parts.push("[语音消息]");
+    }
+  } else if (msgtype === "file") {
+    // File message
+    const file = body.file;
+    if (file?.url) {
+      try {
+        const media = await downloadWecomMedia(wsClient, file.url, file.aeskey, {
+          type: "file",
+          filename: file.filename,
+        });
+        mediaList.push(media);
+        const label = file.filename ?? "文件";
+        rawText = `[文件: ${label}]`;
+        parts.push(rawText);
+      } catch (err) {
+        log?.error?.(`[wecom] file download failed: ${String(err)}`);
+        parts.push("[文件下载失败]");
+      }
+    }
+  } else if (msgtype === "mixed") {
+    // Mixed message — text + image parts
+    const items = body.mixed?.msg_item ?? body.mixed?.msg_list ?? [];
+    for (const item of items) {
+      const itemType = item.msgtype ?? item.msg_type;
+      if (itemType === "text" && item.text?.content) {
+        rawText += item.text.content;
+        parts.push(item.text.content);
+      } else if (itemType === "image" && item.image?.url) {
+        try {
+          const media = await downloadWecomMedia(wsClient, item.image.url, item.image.aeskey, {
+            type: "image",
+          });
+          mediaList.push(media);
+          parts.push("<media:image>");
+        } catch (err) {
+          log?.error?.(`[wecom] mixed image download failed: ${String(err)}`);
+          parts.push("[图片下载失败]");
+        }
+      }
+    }
+  } else {
+    // Fallback: try text content from any structure
+    if (body.text?.content) {
+      rawText = body.text.content;
+      parts.push(rawText);
+    }
+  }
+
+  const placeholder = parts.join(" ").trim();
+  return { rawText: rawText.trim(), mediaList, placeholder };
+}
+
+// ---------------------------------------------------------------------------
+// Inbound message handler
+// ---------------------------------------------------------------------------
+
 async function handleInboundMessage(
   frame: WsFrame,
   ctx: {
@@ -112,22 +215,11 @@ async function handleInboundMessage(
   const body = frame.body;
   if (!body) return;
 
-  // Extract text content
-  let rawText = "";
-  if (body.text?.content) {
-    rawText = body.text.content;
-  } else if (body.mixed?.msg_list) {
-    for (const item of body.mixed.msg_list) {
-      if (item.msg_type === "text" && item.text?.content) {
-        rawText += item.text.content;
-      }
-    }
-  } else if (body.voice?.content) {
-    rawText = body.voice.content;
-  }
+  // Extract text and media from all message types
+  const { rawText, mediaList, placeholder } = await extractMessageContent(body, wsClient, log);
 
-  rawText = rawText.trim();
-  if (!rawText) {
+  // Skip empty messages (no text and no media)
+  if (!rawText && mediaList.length === 0) {
     log?.debug?.("[wecom] skipping empty message");
     return;
   }
@@ -160,26 +252,31 @@ async function handleInboundMessage(
   });
 
   const timestamp = new Date();
+  // Use placeholder (includes media markers) for the formatted body
+  const bodyForEnvelope = placeholder || rawText || "[媒体消息]";
   const formattedBody = core.channel.reply.formatAgentEnvelope({
     channel: "WeCom",
     from: isDirectMessage ? senderName : `${senderName} in group`,
     timestamp,
     previousTimestamp,
     envelope: envelopeOptions,
-    body: rawText,
+    body: bodyForEnvelope,
   });
 
-  const preview = rawText.replace(/\s+/g, " ").slice(0, 120);
+  const preview = (rawText || placeholder).replace(/\s+/g, " ").slice(0, 120);
   core.system?.enqueueSystemEvent?.(`WeCom ${chatType} from ${senderName}: ${preview}`, {
     sessionKey: route.sessionKey,
     contextKey: `wecom:msg:${chatId}:${frame.headers?.req_id ?? "unknown"}`,
   });
 
+  // Build media payload
+  const mediaPayload = mediaList.length > 0 ? buildMediaPayload(mediaList) : {};
+
   // Build inbound context payload
   const ctxPayload = core.channel.reply.finalizeInboundContext({
     Body: formattedBody,
-    BodyForAgent: rawText,
-    RawBody: rawText,
+    BodyForAgent: rawText || placeholder || "[媒体消息]",
+    RawBody: rawText || placeholder,
     CommandBody: rawText,
     BodyForCommands: rawText,
     From: wecomFrom,
@@ -199,11 +296,12 @@ async function handleInboundMessage(
     CommandAuthorized: true,
     OriginatingChannel: "wecom" as const,
     OriginatingTo: wecomTo,
+    ...mediaPayload,
   });
 
-  log?.info(`[wecom] dispatching to agent: from=${senderId} preview="${preview}"`);
+  log?.info(`[wecom] dispatching to agent: from=${senderId} preview="${preview}" media=${mediaList.length}`);
 
-  // Dispatch reply using the standard inbound dispatch helper
+  // Dispatch reply
   await dispatchInboundReplyWithBase({
     cfg,
     channel: "wecom",

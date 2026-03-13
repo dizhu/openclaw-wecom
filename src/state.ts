@@ -3,13 +3,18 @@
  */
 
 import type AiBot from "@wecom/aibot-node-sdk";
-import { createPluginRuntimeStore } from "openclaw/plugin-sdk";
-import type { PluginRuntime } from "openclaw/plugin-sdk";
 
 // Plugin runtime (channel.routing, channel.reply, channel.session, etc.)
-const { setRuntime: setWecomRuntime, getRuntime: getWecomRuntime } =
-  createPluginRuntimeStore<PluginRuntime>("WeCom runtime not initialized");
-export { getWecomRuntime, setWecomRuntime };
+let pluginRuntime: any = null;
+
+export function getWecomRuntime(): any {
+  if (!pluginRuntime) throw new Error("WeCom runtime not initialized");
+  return pluginRuntime;
+}
+
+export function setWecomRuntime(runtime: any) {
+  pluginRuntime = runtime;
+}
 
 // WebSocket client instance
 let wsClient: InstanceType<typeof AiBot.WSClient> | null = null;
